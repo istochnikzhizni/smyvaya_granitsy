@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Yandex Disk Gallery</title>
+  <title>Google Drive Gallery</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f0f10;color:#fff}
@@ -18,6 +18,7 @@
     #status{max-width:1100px;margin:0 auto;padding:0 20px;color:#aaa;font-size:14px}
     #grid{max-width:1100px;margin:0 auto;padding:16px 20px 40px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
     .card{background:#1a1a1c;border-radius:14px;overflow:hidden;cursor:pointer;border:1px solid #26262a}
+    .card:hover{border-color:#444}
     .thumb{position:relative;aspect-ratio:4/3;background:#000;overflow:hidden}
     .thumb img{width:100%;height:100%;object-fit:cover;display:block}
     .play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:48px;text-shadow:0 2px 12px rgba(0,0,0,.8)}
@@ -27,20 +28,22 @@
     /* lightbox */
     #lightbox{position:fixed;inset:0;background:rgba(0,0,0,.92);display:none;align-items:center;justify-content:center;flex-direction:column;z-index:50;padding:20px}
     #lightbox.open{display:flex}
-    #lightbox img,#lightbox video{max-width:92vw;max-height:78vh;border-radius:12px;background:#000}
-    #lb-caption{margin:12px 0 6px;text-align:center}
+    #lb-media img{max-width:92vw;max-height:78vh;border-radius:12px;background:#000}
+    #lb-media iframe{width:min(92vw,960px);height:min(78vh,540px);border:0;border-radius:12px;background:#000}
+    #lb-caption{margin:12px 0 6px;text-align:center;max-width:92vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     #lb-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
     #lb-actions a{color:#7ab8ff;font-size:14px}
     .close{position:absolute;top:14px;right:16px;font-size:28px;cursor:pointer}
-    .nav{position:absolute;top:50%;transform:translateY(-50%);font-size:32px;cursor:pointer;background:rgba(255,255,255,.12);width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center}
+    .nav{position:absolute;top:50%;transform:translateY(-50%);font-size:32px;cursor:pointer;background:rgba(255,255,255,.12);width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;user-select:none}
     .prev{left:14px}.next{right:14px}
-    .empty{grid-column:1/-1;text-align:center;color:#aaa;padding:40px 0}
+    .empty{grid-column:1/-1;text-align:center;color:#aaa;padding:40px 0;line-height:1.6}
+    code{background:#1a1a1c;padding:2px 6px;border-radius:6px;font-size:13px}
   </style>
 </head>
 <body>
 <header>
-  <h1>Yandex Disk Gallery</h1>
-  <p>Folder: <a href="https://disk.yandex.ru/d/TnbYGqatrauSgA" target="_blank" rel="noopener">https://disk.yandex.ru/d/TnbYGqatrauSgA</a> &nbsp;•&nbsp; Change folder in <code>PUBLIC_FOLDER_URL</code> inside this file.</p>
+  <h1>Google Drive Gallery</h1>
+  <p>Folder: <a id="folder-link" href="#" target="_blank" rel="noopener"></a></p>
 </header>
 
 <div class="toolbar">
@@ -63,51 +66,85 @@
 </div>
 
 <script>
-  /* ============ 1. CONFIG - CHANGE THIS TO YOUR FOLDER ============ */
-  const PUBLIC_FOLDER_URL = "https://disk.yandex.ru/d/TnbYGqatrauSgA";
-  const API = "https://cloud-api.yandex.net/v1/disk/public/resources";
+  /* ============================================================
+     1. CONFIG
+     ============================================================ */
+  const API_KEY   = "AIzaSyAxIpfUR172ZN1gP028KduyIhHg-iKfXTw";
+  const FOLDER_ID = "1Wr0xa8atSjlbpB2Wo-sc1J1ck7N6Wv-n";
+  const FOLDER_URL = `https://drive.google.com/drive/folders/${FOLDER_ID}?usp=sharing`;
 
-  /* ============ 2. STATE ============ */
+  const DRIVE_API = "https://www.googleapis.com/drive/v3/files";
+
+  /* ============================================================
+     2. STATE
+     ============================================================ */
   let allFiles = [];
   let visibleFiles = [];
   let currentFilter = "all";
   let currentIndex = 0;
 
-  /* ============ 3. LIST FOLDER (with pagination + subfolders) ============ */
-  async function fetchOneFolder(path = "/") {
-    let offset = 0, items = [];
+  /* ============================================================
+     3. LIST FOLDER (recursive, paginated)
+     ============================================================ */
+  async function fetchOneFolder(folderId) {
+    let pageToken = "";
+    const items = [];
     while (true) {
-      // preview_size=XXXL gives the largest preview Yandex offers
-      const url = `${API}?public_key=${encodeURIComponent(PUBLIC_FOLDER_URL)}&path=${encodeURIComponent(path)}&limit=100&offset=${offset}&preview_size=XXXL&sort=name`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`API error ${res.status}: ${await res.text()}`);
+      const params = new URLSearchParams({
+        q: `'${folderId}' in parents and trashed = false`,
+        fields: "nextPageToken, files(id,name,mimeType,size)",
+        pageSize: "1000",
+        key: API_KEY,
+        supportsAllDrives: "true",
+        includeItemsFromAllDrives: "true",
+      });
+      if (pageToken) params.set("pageToken", pageToken);
+
+      const res = await fetch(`${DRIVE_API}?${params}`);
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(`Drive API ${res.status}: ${txt}`);
+      }
       const data = await res.json();
-      const page = data._embedded?.items || [];
-      items.push(...page);
-      if (offset + page.length >= (data._embedded?.total || page.length)) break;
-      offset += page.length;
+      items.push(...(data.files || []));
+      if (!data.nextPageToken) break;
+      pageToken = data.nextPageToken;
     }
     return items;
   }
 
-  async function listAll(path = "/") {
-    const items = await fetchOneFolder(path);
-    let files = [];
+  async function listAll(folderId) {
+    const items = await fetchOneFolder(folderId);
+    const files = [];
     for (const it of items) {
-      if (it.type === "dir") {
-        const sub = await listAll(it.path);
-        files.push(...sub);
-      } else if (it.type === "file") {
+      if (it.mimeType === "application/vnd.google-apps.folder") {
+        files.push(...await listAll(it.id));
+      } else {
         files.push(it);
       }
     }
     return files;
   }
 
-  /* ============ 4. RENDER GRID ============ */
-  function isImage(f){ return f.mime_type?.startsWith("image/"); }
-  function isVideo(f){ return f.mime_type?.startsWith("video/"); }
+  /* ============================================================
+     4. HELPERS
+     ============================================================ */
+  function isImage(f){ return f.mimeType?.startsWith("image/"); }
+  function isVideo(f){ return f.mimeType?.startsWith("video/"); }
 
+  function thumbUrl(id, size = 400) {
+    return `https://drive.google.com/thumbnail?id=${id}&sz=w${size}`;
+  }
+  function viewUrl(id) {
+    return `https://drive.google.com/file/d/${id}/view`;
+  }
+  function previewUrl(id) {
+    return `https://drive.google.com/file/d/${id}/preview`;
+  }
+
+  /* ============================================================
+     5. RENDER
+     ============================================================ */
   function applyFilters(){
     const q = document.getElementById("search").value.toLowerCase();
     visibleFiles = allFiles.filter(f => {
@@ -122,51 +159,63 @@
   function render(){
     const grid = document.getElementById("grid");
     const status = document.getElementById("status");
-    status.textContent = `Found ${allFiles.length} files total • Showing ${visibleFiles.length} (${allFiles.filter(isImage).length} images, ${allFiles.filter(isVideo).length} videos)`;
-    if (!visibleFiles.length) { grid.innerHTML = `<div class="empty">Nothing found. Check filter / search.</div>`; return; }
-    grid.innerHTML = visibleFiles.map((f,i)=>{
-      const thumb = f.preview || "";
-      return `<div class="card" data-index="${i}">
-      <div class="thumb">${thumb
-              ? `<img src="${thumb}" alt="" loading="lazy" referrerpolicy="no-referrer">`
-              : `<div style="padding:40px;text-align:center">No preview</div>`}
-      ${isVideo(f) ? `<div class="play">▶</div>` : ""}</div>
-      <div class="meta"><div class="name" title="${f.name}">${f.name}</div><div class="badge">${isVideo(f) ? "Video" : "Image"} • ${(f.size/1024/1024).toFixed(1)} MB</div></div>
-    </div>`;
-    }).join("");
-    grid.querySelectorAll(".card").forEach(card=>{
-      card.onclick = ()=> openLightbox(+card.dataset.index);
+
+    status.textContent =
+            `Found ${allFiles.length} files total • Showing ${visibleFiles.length} ` +
+            `(${allFiles.filter(isImage).length} images, ${allFiles.filter(isVideo).length} videos)`;
+
+    if (!visibleFiles.length) {
+      grid.innerHTML = `<div class="empty">Nothing found. Check the folder share settings or your filter/search.</div>`;
+      return;
+    }
+
+    grid.innerHTML = visibleFiles.map((f, i) => `
+    <div class="card" data-index="${i}">
+      <div class="thumb">
+        <img src="${thumbUrl(f.id, 400)}" alt="" loading="lazy"
+             referrerpolicy="no-referrer"
+             onerror="this.style.opacity=0.15">
+        ${isVideo(f) ? `<div class="play">▶</div>` : ""}
+      </div>
+      <div class="meta">
+        <div class="name" title="${f.name}">${f.name}</div>
+        <div class="badge">
+          ${isVideo(f) ? "Video" : "Image"}
+          ${f.size ? " • " + (f.size / 1024 / 1024).toFixed(1) + " MB" : ""}
+        </div>
+      </div>
+    </div>
+  `).join("");
+
+    grid.querySelectorAll(".card").forEach(card => {
+      card.onclick = () => openLightbox(+card.dataset.index);
     });
   }
 
-  /* ============ 5. LIGHTBOX ============ */
-  async function openLightbox(index){
+  /* ============================================================
+     6. LIGHTBOX
+     ============================================================ */
+  function openLightbox(index){
     currentIndex = index;
     const f = visibleFiles[index];
     document.getElementById("lightbox").classList.add("open");
     document.getElementById("lb-caption").textContent = f.name;
+
     const media = document.getElementById("lb-media");
     const actions = document.getElementById("lb-actions");
 
     if (isImage(f)) {
-      // Use the preview URL directly — no /download, no token, no 403.
-      media.innerHTML = `<img src="${f.preview}" alt="" referrerpolicy="no-referrer">`;
-      actions.innerHTML =
-              `<a href="${PUBLIC_FOLDER_URL}" target="_blank" rel="noopener">Open in Yandex Disk</a>`;
+      media.innerHTML = `<img src="${thumbUrl(f.id, 2000)}" alt="" referrerpolicy="no-referrer">`;
+      actions.innerHTML = `<a href="${viewUrl(f.id)}" target="_blank" rel="noopener">Open in Google Drive (full size)</a>`;
     } else if (isVideo(f)) {
-      // Yandex /download hrefs are session-bound and set Content-Disposition: attachment,
-      // so they cannot be used as <video src> on an external static site.
-      media.innerHTML = `
-      <div style="text-align:center;padding:40px;max-width:520px">
-        <p style="font-size:16px;margin:0 0 10px">In-browser video playback isn't available.</p>
-        <p style="color:#aaa;font-size:14px;margin:0">
-          Yandex.Disk download links are session-bound, expire quickly,
-          and force attachment download — they can't be embedded as
-          <code>&lt;video src&gt;</code> on GitHub Pages.
-        </p>
-      </div>`;
-      actions.innerHTML = `
-      <a href="${PUBLIC_FOLDER_URL}" target="_blank" rel="noopener">Open folder in Yandex Disk</a>`;
+      // Drive's built-in player — the only reliable way to play Drive video on an external site
+      media.innerHTML = `<iframe src="${previewUrl(f.id)}"
+      allow="autoplay; encrypted-media" allowfullscreen
+      referrerpolicy="no-referrer"></iframe>`;
+      actions.innerHTML = `<a href="${viewUrl(f.id)}" target="_blank" rel="noopener">Open in Google Drive</a>`;
+    } else {
+      media.innerHTML = `<p style="color:#aaa">Unsupported type: ${f.mimeType}</p>`;
+      actions.innerHTML = "";
     }
   }
 
@@ -175,20 +224,22 @@
     document.getElementById("lb-media").innerHTML = "";
   }
   document.getElementById("lb-close").onclick = closeLightbox;
-  document.getElementById("lb-prev").onclick = (e)=>{ e.stopPropagation(); openLightbox((currentIndex-1+visibleFiles.length)%visibleFiles.length); };
-  document.getElementById("lb-next").onclick = (e)=>{ e.stopPropagation(); openLightbox((currentIndex+1)%visibleFiles.length); };
-  document.getElementById("lightbox").onclick = (e)=>{ if(e.target.id==="lightbox") closeLightbox(); };
-  document.addEventListener("keydown", e=>{
-    if(!document.getElementById("lightbox").classList.contains("open")) return;
-    if(e.key==="Escape") closeLightbox();
-    if(e.key==="ArrowRight") openLightbox((currentIndex+1)%visibleFiles.length);
-    if(e.key==="ArrowLeft") openLightbox((currentIndex-1+visibleFiles.length)%visibleFiles.length);
+  document.getElementById("lb-prev").onclick = (e) => { e.stopPropagation(); openLightbox((currentIndex - 1 + visibleFiles.length) % visibleFiles.length); };
+  document.getElementById("lb-next").onclick = (e) => { e.stopPropagation(); openLightbox((currentIndex + 1) % visibleFiles.length); };
+  document.getElementById("lightbox").onclick = (e) => { if (e.target.id === "lightbox") closeLightbox(); };
+  document.addEventListener("keydown", (e) => {
+    if (!document.getElementById("lightbox").classList.contains("open")) return;
+    if (e.key === "Escape") closeLightbox();
+    if (e.key === "ArrowRight") openLightbox((currentIndex + 1) % visibleFiles.length);
+    if (e.key === "ArrowLeft") openLightbox((currentIndex - 1 + visibleFiles.length) % visibleFiles.length);
   });
 
-  /* ============ 6. EVENTS + LOAD ============ */
-  document.querySelectorAll(".filter").forEach(b=>{
-    b.onclick = ()=>{
-      document.querySelectorAll(".filter").forEach(x=>x.classList.remove("active"));
+  /* ============================================================
+     7. EVENTS + LOAD
+     ============================================================ */
+  document.querySelectorAll(".filter").forEach(b => {
+    b.onclick = () => {
+      document.querySelectorAll(".filter").forEach(x => x.classList.remove("active"));
       b.classList.add("active");
       currentFilter = b.dataset.filter;
       applyFilters();
@@ -196,15 +247,26 @@
   });
   document.getElementById("search").oninput = applyFilters;
 
+  const folderLink = document.getElementById("folder-link");
+  folderLink.href = FOLDER_URL;
+  folderLink.textContent = FOLDER_URL;
+
   async function load(){
     document.getElementById("status").textContent = "Loading...";
-    try{
-      const files = await listAll("/");
-      allFiles = files.filter(f=> isImage(f) || isVideo(f));
+    document.getElementById("grid").innerHTML = "";
+
+    try {
+      if (!API_KEY || API_KEY === "PASTE_YOUR_API_KEY_HERE") {
+        throw new Error("API_KEY is not set. Edit this file and paste your Google API key.");
+      }
+      const files = await listAll(FOLDER_ID);
+      allFiles = files.filter(f => isImage(f) || isVideo(f));
       applyFilters();
-    }catch(e){
+    } catch (e) {
       document.getElementById("status").textContent = "Error: " + e.message;
-      document.getElementById("grid").innerHTML = `<div class="empty">Could not load folder.<br><br>1. Make sure the folder is public (Share → Copy link)<br>2. Open this file via a local server (not file://) — e.g. <code>python -m http.server</code> or GitHub Pages<br>3. Check the link in PUBLIC_FOLDER_URL</div>`;
+      document.getElementById("grid").innerHTML = `<div class="empty">
+      Could not load the folder.
+    </div>`;
     }
   }
   document.getElementById("reload").onclick = load;
