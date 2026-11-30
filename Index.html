@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Yandex Disk Gallery</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f0f10;color:#fff}
+  header{max-width:1100px;margin:0 auto;padding:24px 20px 8px}
+  h1{margin:0;font-size:28px}
+  header p{color:#aaa;margin:6px 0 0}
+  header a{color:#7ab8ff}
+  .toolbar{max-width:1100px;margin:0 auto;padding:12px 20px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .toolbar input{flex:1;min-width:180px;padding:10px 12px;border-radius:10px;border:1px solid #333;background:#1a1a1c;color:#fff}
+  button{padding:10px 14px;border-radius:10px;border:1px solid #333;background:#1a1a1c;color:#fff;cursor:pointer}
+  button.active{background:#fff;color:#000}
+  #status{max-width:1100px;margin:0 auto;padding:0 20px;color:#aaa;font-size:14px}
+  #grid{max-width:1100px;margin:0 auto;padding:16px 20px 40px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
+  .card{background:#1a1a1c;border-radius:14px;overflow:hidden;cursor:pointer;border:1px solid #26262a}
+  .thumb{position:relative;aspect-ratio:4/3;background:#000;overflow:hidden}
+  .thumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:48px;text-shadow:0 2px 12px rgba(0,0,0,.8)}
+  .meta{padding:10px 12px}
+  .name{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .badge{font-size:11px;color:#aaa;margin-top:4px}
+  /* lightbox */
+  #lightbox{position:fixed;inset:0;background:rgba(0,0,0,.92);display:none;align-items:center;justify-content:center;flex-direction:column;z-index:50;padding:20px}
+  #lightbox.open{display:flex}
+  #lightbox img,#lightbox video{max-width:92vw;max-height:78vh;border-radius:12px;background:#000}
+  #lb-caption{margin:12px 0 6px;text-align:center}
+  #lb-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+  #lb-actions a{color:#7ab8ff;font-size:14px}
+  .close{position:absolute;top:14px;right:16px;font-size:28px;cursor:pointer}
+  .nav{position:absolute;top:50%;transform:translateY(-50%);font-size:32px;cursor:pointer;background:rgba(255,255,255,.12);width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center}
+  .prev{left:14px}.next{right:14px}
+  .empty{grid-column:1/-1;text-align:center;color:#aaa;padding:40px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Yandex Disk Gallery</h1>
+  <p>Folder: <a href="https://disk.yandex.ru/d/TnbYGqatrauSgA" target="_blank" rel="noopener">https://disk.yandex.ru/d/TnbYGqatrauSgA</a> &nbsp;•&nbsp; Change folder in <code>PUBLIC_FOLDER_URL</code> inside this file.</p>
+</header>
+
+<div class="toolbar">
+  <button class="filter active" data-filter="all">All</button>
+  <button class="filter" data-filter="image">Images</button>
+  <button class="filter" data-filter="video">Videos</button>
+  <input id="search" placeholder="Search by name...">
+  <button id="reload">↻ Reload</button>
+</div>
+<div id="status">Loading...</div>
+<div id="grid"></div>
+
+<div id="lightbox">
+  <div class="close" id="lb-close">✕</div>
+  <div class="nav prev" id="lb-prev">‹</div>
+  <div class="nav next" id="lb-next">›</div>
+  <div id="lb-media"></div>
+  <div id="lb-caption"></div>
+  <div id="lb-actions"></div>
+</div>
+
+<script>
+/* ============ 1. CONFIG - CHANGE THIS TO YOUR FOLDER ============ */
+const PUBLIC_FOLDER_URL = "https://disk.yandex.ru/d/TnbYGqatrauSgA";
+const API = "https://cloud-api.yandex.net/v1/disk/public/resources";
+
+/* ============ 2. STATE ============ */
+let allFiles = [];
+let visibleFiles = [];
+let currentFilter = "all";
+let currentIndex = 0;
+const downloadCache = new Map();
+
+/* ============ 3. LIST FOLDER (with pagination + subfolders) ============ */
+async function fetchOneFolder(path = "/") {
+  let offset = 0, items = [];
+  while (true) {
+    const url = `${API}?public_key=${encodeURIComponent(PUBLIC_FOLDER_URL)}&path=${encodeURIComponent(path)}&limit=100&offset=${offset}&preview_size=XL&sort=name`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`API error ${res.status}: ${await res.text()}`);
+    const data = await res.json();
+    const page = data._embedded?.items || [];
+    items.push(...page);
+    if (offset + page.length >= (data._embedded?.total || page.length)) break;
+    offset += page.length;
+  }
+  return items;
+}
+
+async function listAll(path = "/") {
+  const items = await fetchOneFolder(path);
+  let files = [];
+  for (const it of items) {
+    if (it.type === "dir") {
+      // go inside subfolders too
+      const sub = await listAll(it.path);
+      files.push(...sub);
+    } else if (it.type === "file") {
+      files.push(it);
+    }
+  }
+  return files;
+}
+
+async function getDownloadUrl(path) {
+  if (downloadCache.has(path)) return downloadCache.get(path);
+  const url = `${API}/download?public_key=${encodeURIComponent(PUBLIC_FOLDER_URL)}&path=${encodeURIComponent(path)}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Download error ${res.status}`);
+  const data = await res.json();
+  downloadCache.set(path, data.href);
+  return data.href;
+}
+
+/* ============ 4. RENDER GRID ============ */
+function isImage(f){ return f.mime_type?.startsWith("image/"); }
+function isVideo(f){ return f.mime_type?.startsWith("video/"); }
+
+function applyFilters(){
+  const q = document.getElementById("search").value.toLowerCase();
+  visibleFiles = allFiles.filter(f => {
+    if (currentFilter === "image" && !isImage(f)) return false;
+    if (currentFilter === "video" && !isVideo(f)) return false;
+    if (q && !f.name.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  render();
+}
+
+function render(){
+  const grid = document.getElementById("grid");
+  const status = document.getElementById("status");
+  status.textContent = `Found ${allFiles.length} files total • Showing ${visibleFiles.length} (${allFiles.filter(isImage).length} images, ${allFiles.filter(isVideo).length} videos)`;
+  if (!visibleFiles.length) { grid.innerHTML = `<div class="empty">Nothing found. Check filter / search.</div>`; return; }
+  grid.innerHTML = visibleFiles.map((f,i)=>{
+    const thumb = f.preview || "";
+    return `<div class="card" data-index="${i}">
+      <div class="thumb">${thumb ? `<img src="${thumb}" alt="" loading="lazy">` : `<div style="padding:40px;text-align:center">No preview</div>`}
+      ${isVideo(f) ? `<div class="play">▶</div>` : ""}</div>
+      <div class="meta"><div class="name" title="${f.name}">${f.name}</div><div class="badge">${isVideo(f) ? "Video" : "Image"} • ${(f.size/1024/1024).toFixed(1)} MB</div></div>
+    </div>`;
+  }).join("");
+  grid.querySelectorAll(".card").forEach(card=>{
+    card.onclick = ()=> openLightbox(+card.dataset.index);
+  });
+}
+
+/* ============ 5. LIGHTBOX ============ */
+async function openLightbox(index){
+  currentIndex = index;
+  const f = visibleFiles[index];
+  document.getElementById("lightbox").classList.add("open");
+  document.getElementById("lb-caption").textContent = f.name;
+  document.getElementById("lb-media").innerHTML = "Loading...";
+  try{
+    const href = await getDownloadUrl(f.path);
+    const actions = document.getElementById("lb-actions");
+    actions.innerHTML = `<a href="${href}" target="_blank" rel="noopener">Download original</a> • <a href="${PUBLIC_FOLDER_URL}" target="_blank" rel="noopener">Open folder in Yandex Disk</a>`;
+    if (isVideo(f)) {
+      document.getElementById("lb-media").innerHTML = `<video src="${href}" controls autoplay playsinline></video>`;
+    } else {
+      document.getElementById("lb-media").innerHTML = `<img src="${href}" alt="">`;
+    }
+  }catch(e){
+    document.getElementById("lb-media").innerHTML = `<p>Could not load file: ${e.message}<br>Try opening it in Yandex Disk.</p>`;
+  }
+}
+function closeLightbox(){
+  document.getElementById("lightbox").classList.remove("open");
+  document.getElementById("lb-media").innerHTML = "";
+}
+document.getElementById("lb-close").onclick = closeLightbox;
+document.getElementById("lb-prev").onclick = (e)=>{ e.stopPropagation(); openLightbox((currentIndex-1+visibleFiles.length)%visibleFiles.length); };
+document.getElementById("lb-next").onclick = (e)=>{ e.stopPropagation(); openLightbox((currentIndex+1)%visibleFiles.length); };
+document.getElementById("lightbox").onclick = (e)=>{ if(e.target.id==="lightbox") closeLightbox(); };
+document.addEventListener("keydown", e=>{
+  if(!document.getElementById("lightbox").classList.contains("open")) return;
+  if(e.key==="Escape") closeLightbox();
+  if(e.key==="ArrowRight") openLightbox((currentIndex+1)%visibleFiles.length);
+  if(e.key==="ArrowLeft") openLightbox((currentIndex-1+visibleFiles.length)%visibleFiles.length);
+});
+
+/* ============ 6. EVENTS + LOAD ============ */
+document.querySelectorAll(".filter").forEach(b=>{
+  b.onclick = ()=>{
+    document.querySelectorAll(".filter").forEach(x=>x.classList.remove("active"));
+    b.classList.add("active");
+    currentFilter = b.dataset.filter;
+    applyFilters();
+  };
+});
+document.getElementById("search").oninput = applyFilters;
+
+async function load(){
+  document.getElementById("status").textContent = "Loading...";
+  try{
+    const files = await listAll("/");
+    // keep only images + videos
+    allFiles = files.filter(f=> isImage(f) || isVideo(f));
+    applyFilters();
+  }catch(e){
+    document.getElementById("status").textContent = "Error: " + e.message;
+    document.getElementById("grid").innerHTML = `<div class="empty">Could not load folder.<br><br>1. Make sure the folder is public (Share → Copy link)<br>2. Open this file via a local server (not file://) — e.g. <code>python -m http.server</code> or GitHub Pages<br>3. Check the link in PUBLIC_FOLDER_URL</div>`;
+  }
+}
+document.getElementById("reload").onclick = load;
+load();
+</script>
+</body>
+</html>
